@@ -87,11 +87,34 @@ dialog::backdrop{background:rgba(74,63,69,.35)}
 
 <script>
 const KEY = 'hangout-pact-v1';
+
+const SUPABASE_URL = 'https://zvqvfmxcfmviywqlhzvq.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_p2nKJvwK-dCT43FBbQl0Zg_nX0nMZsl';
+
+const supabase = window.supabase.createClient(
+  SUPABASE_URL,
+  SUPABASE_PUBLISHABLE_KEY
+);
+
 const CATS = {Food:'🍰',Adventure:'🧭',Creative:'🎨','At home':'🛋️',Outdoors:'🌿',Movies:'🎬',Shopping:'🛍️',Travel:'✈️',Other:'✨'};
 const STATUS = {new:'Not tried',planned:'Planned',completed:'Completed'};
-const def = () => ({names:['Tanisha','Neha'],hangouts:[],ideas:[],history:[]});
-let S; try { S = JSON.parse(localStorage.getItem(KEY)) || def(); } catch (e) { S = def(); }
+const def = () => ({
+  names: ['Tanisha', 'Neha'],
+  hangouts: [],
+  ideas: [],
+  history: []
+});
+
+let S;
+try {
+  S = JSON.parse(localStorage.getItem(KEY)) || def();
+} catch (e) {
+  S = def();
+}
+
 let tab = 'home', picked = null;
+let dbReady = false;
+let saveQueue = Promise.resolve();
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -103,7 +126,39 @@ const wk = t => { const d = new Date(t); d.setHours(0,0,0,0); d.setDate(d.getDat
 const pts = i => S.history.filter(h => h.who === i).reduce((a, h) => a + h.delta, 0);
 const log = (who, delta, reason) => S.history.push({id:uid(), ts:Date.now(), who, delta, reason});
 
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save. Browser storage seems to be blocked.'); } }
+function save() {
+  // Keep a local backup
+  try {
+    localStorage.setItem(KEY, JSON.stringify(S));
+  } catch (e) {
+    console.error('Local storage error:', e);
+  }
+
+  // Don't sync until initial database loading is complete
+  if (!dbReady) return;
+
+  // Take a snapshot so later edits don't change this queued save
+  const snapshot = JSON.parse(JSON.stringify(S));
+
+  // Queue writes to prevent them from completing out of order
+  saveQueue = saveQueue.then(async () => {
+    const { error } = await supabase
+      .from('hangout_data')
+      .upsert({
+        id: 'main',
+        data: snapshot,
+        updated_at: new Date().toISOString()
+      });
+
+    if (error) {
+      console.error('Supabase save error:', error);
+      toast('Could not sync your changes. Please try again.');
+    }
+  }).catch(error => {
+    console.error('Save queue error:', error);
+    toast('Database sync failed.');
+  });
+}
 let tt; function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2600); }
 
 function streak() {
@@ -159,6 +214,49 @@ function ptsV() {
   return `<h2 style="margin-bottom:14px">Points</h2><section class="card tape">${scoreboard()}</section><h3>History</h3>` +
     (hist.length ? hist.map(h => `<div class="card hist"><div class="d ${h.delta > 0 ? 'up' : h.delta < 0 ? 'down' : ''}">${h.delta > 0 ? '+' : ''}${h.delta}</div><div><b>${esc(S.names[h.who])}</b><br><span class="sub">${esc(h.reason)}</span><br><span class="sub">${fmt(h.ts)}</span></div></div>`).join('')
       : empty('⭐', 'No points yet', 'Complete a hangout together to earn +20 each.'));
+}
+  async function initApp() {
+  try {
+    const { data, error } = await supabase
+      .from('hangout_data')
+      .select('data')
+      .eq('id', 'main')
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (data && data.data) {
+      // Load the shared data from Supabase
+      S = {
+        ...def(),
+        ...data.data
+      };
+    } else {
+      // First-time setup: upload existing local data
+      const { error: insertError } = await supabase
+        .from('hangout_data')
+        .upsert({
+          id: 'main',
+          data: S,
+          updated_at: new Date().toISOString()
+        });
+
+      if (insertError) throw insertError;
+    }
+
+    dbReady = true;
+    render();
+
+    console.log('Connected to Supabase successfully!');
+
+  } catch (error) {
+    console.error('Database loading error:', error);
+
+    dbReady = false;
+    render();
+
+    toast('Could not connect to database. Check your Supabase settings.');
+  }
 }
 function render() {
   $('#app').innerHTML = {home:homeV, hangouts:hangV, ideas:ideaV, points:ptsV}[tab]();
@@ -251,7 +349,7 @@ document.addEventListener('change', e => {
   if (t.dataset.name !== undefined) { S.names[t.dataset.name] = t.value.trim() || 'Friend ' + (+t.dataset.name + 1); save(); render(); }
   else if (t.dataset.status) { S.ideas.find(i => i.id === t.dataset.status).status = t.value; save(); render(); }
 });
-render();
+initApp();
 </script>
 </body>
 </html>
